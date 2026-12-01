@@ -1479,6 +1479,10 @@ func (r *Raft) appendEntries(rpc RPC, a *AppendEntriesRequest) {
 		var prevLogTerm uint64
 		if a.PrevLogEntry == lastIdx {
 			prevLogTerm = lastTerm
+		} else if snapIdx, snapTerm := r.getLastSnapshot(); a.PrevLogEntry == snapIdx {
+			// The previous entry is the last one our snapshot covers. After an install the
+			// log needn't hold it, but the snapshot's term is its term.
+			prevLogTerm = snapTerm
 		} else {
 			var prevLog Log
 			if err := r.logs.GetLog(a.PrevLogEntry, &prevLog); err != nil {
@@ -1946,6 +1950,7 @@ func (r *Raft) installSnapshot(rpc RPC, req *InstallSnapshotRequest) {
 	} else if err := r.compactLogs(req.LastLogIndex); err != nil {
 		r.logger.Error("failed to compact logs", "error", err)
 	}
+	r.resetLastLogAfterInstall(req.LastLogIndex, req.LastLogTerm)
 
 	r.logger.Info("Installed remote snapshot")
 	resp.Success = true
@@ -2238,4 +2243,39 @@ func (r *Raft) getLatestConfiguration() Configuration {
 	default:
 		return Configuration{}
 	}
+}
+
+// resetLastLogAfterInstall makes the cached last log entry match the log store after a snapshot
+// install has removed or compacted entries. Entries the store still holds past the snapshot are
+// kept only if they continue from it: the entry at the snapshot's index must be there, with its
+// term. Otherwise they can't be checked against the leader's log and are dropped, as the Raft
+// paper's InstallSnapshot does, and the log restarts at the snapshot.
+func (r *Raft) resetLastLogAfterInstall(snapIndex, snapTerm uint64) {
+	last, err := r.logs.LastIndex()
+	if err != nil {
+		r.logger.Error("failed to read the last log index after a snapshot install", "error", err)
+		return
+	}
+	if last > snapIndex {
+		var boundary Log
+		if err := r.logs.GetLog(snapIndex, &boundary); err == nil && boundary.Term == snapTerm {
+			var entry Log
+			if err := r.logs.GetLog(last, &entry); err != nil {
+				r.logger.Error("failed to read the last log entry after a snapshot install", "error", err)
+				return
+			}
+			r.setLastLog(entry.Index, entry.Term)
+			return
+		}
+		first, err := r.logs.FirstIndex()
+		if err != nil {
+			r.logger.Error("failed to read the first log index after a snapshot install", "error", err)
+			return
+		}
+		if err := r.logs.DeleteRange(max(first, snapIndex+1), last); err != nil {
+			r.logger.Error("failed to drop log entries past a snapshot install", "error", err)
+			return
+		}
+	}
+	r.setLastLog(snapIndex, snapTerm)
 }
