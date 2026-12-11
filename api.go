@@ -840,6 +840,9 @@ func (r *Raft) ApplyLog(log Log, timeout time.Duration) ApplyFuture {
 		},
 	}
 	logFuture.init()
+	// The FSM goroutine exits on shutdown without answering what it has queued, so without this
+	// a command committed just before a shutdown never gets an answer and Error blocks forever.
+	logFuture.ShutdownCh = r.shutdownCh
 
 	select {
 	case <-timer:
@@ -866,6 +869,7 @@ func (r *Raft) Barrier(timeout time.Duration) Future {
 	// Create a log future, no index or term yet
 	logFuture := &logFuture{log: Log{Type: LogBarrier}}
 	logFuture.init()
+	logFuture.ShutdownCh = r.shutdownCh // As in ApplyLog.
 
 	select {
 	case <-timer:
