@@ -81,9 +81,20 @@ func (r *raftState) getState() RaftState {
 	return RaftState(atomic.LoadUint32(stateAddr))
 }
 
+// setState moves to s, unless the node has shut down: Shutdown is final. Shutdown sets it from
+// the caller's goroutine while the main loop may still be handling an RPC or a step-down that
+// sets Follower, and that write must not hide the shutdown from State.
 func (r *raftState) setState(s RaftState) {
 	stateAddr := (*uint32)(&r.state)
-	atomic.StoreUint32(stateAddr, uint32(s))
+	for {
+		old := atomic.LoadUint32(stateAddr)
+		if RaftState(old) == Shutdown {
+			return
+		}
+		if atomic.CompareAndSwapUint32(stateAddr, old, uint32(s)) {
+			return
+		}
+	}
 }
 
 func (r *raftState) getCurrentTerm() uint64 {

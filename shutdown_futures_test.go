@@ -83,3 +83,26 @@ func TestFuturesAnsweredOnShutdown(t *testing.T) {
 		}
 	}
 }
+
+// Shutdown is final: a step-down the main loop handles after Shutdown (a vote request from the
+// node a leadership transfer just went to, say) used to set Follower over it, so a node that had
+// shut down reported itself a follower for good.
+func TestShutdownStateIsFinal(t *testing.T) {
+	conf := inmemConfig(t)
+	conf.LocalID = "n1"
+	conf.skipStartup = true // No main loop: the test plays its part.
+	store := NewInmemStore()
+	_, trans := NewInmemTransport("")
+	r, err := NewRaft(conf, &MockFSM{}, store, store, NewInmemSnapshotStore(), trans)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.setState(Leader)
+	if err := r.Shutdown().Error(); err != nil {
+		t.Fatal(err)
+	}
+	r.setState(Follower) // What the leader loop does on a step-down.
+	if got := r.State(); got != Shutdown {
+		t.Fatalf("state after shutdown = %v, want Shutdown", got)
+	}
+}
