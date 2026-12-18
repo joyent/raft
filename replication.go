@@ -542,6 +542,15 @@ func (r *Raft) pipelineDecode(s *followerReplication, p AppendPipeline, stopCh, 
 			req, resp := ready.Request(), ready.Response()
 			appendStats(string(peer.ID), ready.Start(), float32(len(req.Entries)), r.noLegacyTelemetry)
 
+			// A failed request (a timeout, a broken connection) isn't contact, as in
+			// replicateTo: checkLeaderLease reads these times, and counting it would keep
+			// a leader that has lost its quorum leading past LeaderLeaseTimeout. Fall back
+			// to RPC replication, as on any other failure.
+			if err := ready.Error(); err != nil {
+				r.logger.Error("failed to pipeline appendEntries", "peer", peer, "error", err)
+				return
+			}
+
 			// Check for a newer term, stop running
 			if resp.Term > req.Term {
 				r.handleStaleTerm(s)
