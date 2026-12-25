@@ -531,6 +531,9 @@ func (r *Raft) pipelineSend(s *followerReplication, p AppendPipeline, nextIdx *u
 // pipelineDecode is used to decode the responses of pipelined requests.
 func (r *Raft) pipelineDecode(s *followerReplication, p AppendPipeline, stopCh, finishCh chan struct{}) {
 	defer close(finishCh)
+	// pipelineReplicate may be waiting for room in the pipeline, which only this function makes:
+	// without this its send would never return.
+	defer p.Close()
 	respCh := p.Consumer()
 	for {
 		select {
