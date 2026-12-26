@@ -1561,6 +1561,11 @@ func (r *Raft) appendEntries(rpc RPC, a *AppendEntriesRequest) {
 			// Update the lastLog
 			last := newEntries[n-1]
 			r.setLastLog(last.Index, last.Term)
+
+			if err := r.forgetOverruledSnapshot(newEntries); err != nil {
+				r.logger.Error("failed to replay the log in place of a snapshot", "error", err)
+				return
+			}
 		}
 
 		metrics.MeasureSince([]string{"raft", "rpc", "appendEntries", "storeLogs"}, start)
@@ -1581,6 +1586,41 @@ func (r *Raft) appendEntries(rpc RPC, a *AppendEntriesRequest) {
 	// Everything went well, set success
 	resp.Success = true
 	r.setLastContact()
+}
+
+// forgetOverruledSnapshot makes this node go on from its log instead of its last
+// snapshot, if the entries just appended show that the group replaced what the
+// snapshot covers: one of them has an index the snapshot covers and a later term.
+//
+// Raft only takes snapshots of committed entries, so with stores that never lose
+// a write this can't happen. But a group whose log isn't synced can lose the end
+// of it on most nodes at once, and go on without entries that one node still has
+// a snapshot of. That node must count its log, not the snapshot, as its last
+// entry (or it votes as if it didn't have the new entries), and its FSM must be
+// given the entries from the start of the log.
+//
+// This must only be called from the main thread.
+func (r *Raft) forgetOverruledSnapshot(entries []*Log) error {
+	snapIndex, snapTerm := r.getLastSnapshot()
+	overruled := false
+	for _, entry := range entries {
+		if entry.Index <= snapIndex && entry.Term > snapTerm {
+			overruled = true
+			break
+		}
+	}
+	if !overruled {
+		return nil
+	}
+	first, err := r.logs.FirstIndex()
+	if err != nil {
+		return err
+	}
+	r.logger.Warn("the leader's log has replaced entries of our last snapshot, going on from the log",
+		"snapshot-index", snapIndex, "snapshot-term", snapTerm, "first-index", first)
+	r.setLastSnapshot(0, 0)
+	r.setLastApplied(first - 1)
+	return nil
 }
 
 // processConfigurationLogEntry takes a log entry and updates the latest
